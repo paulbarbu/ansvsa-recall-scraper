@@ -1,9 +1,12 @@
 use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
 use clap::Parser;
 use reqwest::Client;
 use scraper::{Html, Selector};
 use serde::Serialize;
 use std::collections::HashSet;
+use chrono::serde::ts_seconds_option;
+use rusqlite::{params, Connection};
 
 #[derive(Parser)]
 struct Args {
@@ -20,7 +23,8 @@ struct Args {
 struct Item {
     url: String,
     title: String,
-    date: Option<String>,
+    #[serde(with="ts_seconds_option")]
+    datetime: Option<DateTime<Utc>>,
 }
 
 #[tokio::main]
@@ -81,7 +85,7 @@ fn get_recalled_item(parent_el: scraper::ElementRef<'_>) -> Option<(String, Stri
     None
 }
 
-fn get_date(parent_el: scraper::ElementRef<'_>) -> Option<String> // TODO: this shoudl be a datetime
+fn get_datetime(parent_el: scraper::ElementRef<'_>) -> Option<DateTime<Utc>>
 {
     let date_sel =
         Selector::parse("h4.pt-cv-title + div.pt-cv-meta-fields > span.entry-date > time").unwrap();
@@ -90,7 +94,7 @@ fn get_date(parent_el: scraper::ElementRef<'_>) -> Option<String> // TODO: this 
         date_element
             .value()
             .attr("datetime")
-            .map(|dt| dt.to_string())
+            .map(|dt| DateTime::parse_from_rfc3339(dt).ok().map(|fixed_offset_dt| fixed_offset_dt.with_timezone(&Utc))).flatten()
     })
 }
 
@@ -119,7 +123,7 @@ async fn process_url(client: &Client, raw_url: &str) -> Result<Vec<Item>> {
         items.push(Item {
             url,
             title,
-            date: get_date(i),
+            datetime: get_datetime(i),
         });
     }
 
