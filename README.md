@@ -1,3 +1,6 @@
+Next steps: insert entries into SLQite
+run once a day
+Notify on new ones
 recall-scraper
 ===============
 

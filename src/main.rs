@@ -1,11 +1,9 @@
 use anyhow::{Context, Result};
 use clap::Parser;
-use regex::Regex;
 use reqwest::Client;
 use scraper::{Html, Selector};
 use serde::Serialize;
 use std::collections::HashSet;
-use url::Url;
 
 #[derive(Parser)]
 struct Args {
@@ -22,6 +20,7 @@ struct Args {
 struct Item {
     url: String,
     title: String,
+    date: Option<String>,
 }
 
 #[tokio::main]
@@ -41,14 +40,11 @@ async fn main() -> Result<()> {
     let mut all_items: Vec<Item> = Vec::new();
     let mut seen = HashSet::new();
 
-    // regex to match recall-related text (Romanian variations)
-    let text_re = Regex::new(r"(?i)rechemare|rechemări|retragere|retras|avertizare").unwrap();
-
     for u in urls {
-        match process_url(&client, &u, &text_re).await {
+        match process_url(&client, &u).await {
             Ok(items) => {
                 for it in items {
-                    if seen.insert(it.url.clone()) {
+                    if seen.insert(it.url.clone()) { // the 🤖 added it, but considerign the page structure, I am unsure I need it
                         all_items.push(it);
                     }
                 }
@@ -66,7 +62,39 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-async fn process_url(client: &Client, raw_url: &str, text_re: &Regex) -> Result<Vec<Item>> {
+fn get_recalled_item(parent_el: scraper::ElementRef<'_>) -> Option<(String, String)> {
+    let a_sel = Selector::parse("h4.pt-cv-title > a").unwrap();
+    let a = parent_el.select(&a_sel).next();
+
+    if let Some(a) = a {
+        if let Some(href) = a.value().attr("href") {
+            let is_pdf = href.to_lowercase().ends_with(".pdf");
+
+            if is_pdf {
+                let title = a.text().collect::<Vec<_>>().join(" ").trim().to_string();
+
+                return Some((href.to_string(), title)); // TODO : I feel this could be better
+            }
+        }
+    }
+
+    None
+}
+
+fn get_date(parent_el: scraper::ElementRef<'_>) -> Option<String> // TODO: this shoudl be a datetime
+{
+    let date_sel =
+        Selector::parse("h4.pt-cv-title + div.pt-cv-meta-fields > span.entry-date > time").unwrap();
+
+    parent_el.select(&date_sel).next().and_then(|date_element| {
+        date_element
+            .value()
+            .attr("datetime")
+            .map(|dt| dt.to_string())
+    })
+}
+
+async fn process_url(client: &Client, raw_url: &str) -> Result<Vec<Item>> {
     let resp = client
         .get(raw_url)
         .send()
@@ -74,30 +102,25 @@ async fn process_url(client: &Client, raw_url: &str, text_re: &Regex) -> Result<
         .with_context(|| format!("GET {}", raw_url))?
         .error_for_status()
         .with_context(|| format!("Non-success status for {}", raw_url))?;
-
-    let final_url = resp.url().clone();
     let body = resp.text().await.with_context(|| "reading response body")?;
 
     let doc = Html::parse_document(&body);
-    let a_sel = Selector::parse("a").unwrap();
+    let item_sel = Selector::parse("div.pt-cv-ifield").unwrap();
 
     let mut items = Vec::new();
 
-    for a in doc.select(&a_sel) {
-        if let Some(href) = a.value().attr("href") {
-            // Resolve href against final URL
-            if let Ok(resolved) = final_url.join(href) {
-                let href_str = resolved.into_string();
-                let title = a.text().collect::<Vec<_>>().join(" ").trim().to_string();
-
-                let is_pdf = href_str.to_lowercase().ends_with(".pdf");
-                let text_match = text_re.is_match(&title);
-
-                if is_pdf || text_match {
-                    items.push(Item { url: href_str, title });
-                }
-            }
+    for i in doc.select(&item_sel) {
+        let (url, title) = get_recalled_item(i).unwrap_or((String::new(), String::new()));
+        if url.is_empty() || title.is_empty() {
+            eprintln!("No valid recall item found in element, skipping");
+            continue;
         }
+
+        items.push(Item {
+            url,
+            title,
+            date: get_date(i),
+        });
     }
 
     Ok(items)
