@@ -44,11 +44,31 @@ async fn main() -> Result<()> {
     let mut all_items: Vec<Item> = Vec::new();
     let mut seen = HashSet::new();
 
+    // Open (or create) the SQLite database and ensure schema
+    let conn = Connection::open("items.db")?;
+    conn.execute(
+        r#"CREATE TABLE IF NOT EXISTS items (
+            id INTEGER PRIMARY KEY,
+            url TEXT NOT NULL,
+            title TEXT NOT NULL,
+            datetime INTEGER,
+            UNIQUE(url, title, datetime)
+        )"#,
+        [],
+    )?;
+
     for u in urls {
         match process_url(&client, &u).await {
             Ok(items) => {
                 for it in items {
-                    if seen.insert(it.url.clone()) { // the 🤖 added it, but considerign the page structure, I am unsure I need it
+                    // Persist item (ignore duplicates due to UNIQUE constraint)
+                    let dt = it.datetime.map(|d| d.timestamp());
+                    conn.execute(
+                        "INSERT OR IGNORE INTO items (url, title, datetime) VALUES (?1, ?2, ?3)",
+                        params![it.url, it.title, dt],
+                    )?;
+
+                    if seen.insert(it.url.clone()) {
                         all_items.push(it);
                     }
                 }
