@@ -19,7 +19,7 @@ struct Args {
     compact: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 struct Item {
     url: String,
     title: String,
@@ -42,6 +42,7 @@ async fn main() -> Result<()> {
         .build()?;
 
     let mut all_items: Vec<Item> = Vec::new();
+    let mut new_items: Vec<Item> = Vec::new();
     let mut seen = HashSet::new();
 
     // Open (or create) the SQLite database and ensure schema
@@ -63,10 +64,14 @@ async fn main() -> Result<()> {
                 for it in items {
                     // Persist item (ignore duplicates due to UNIQUE constraint)
                     let dt = it.datetime.map(|d| d.timestamp());
-                    conn.execute(
+                    let res = conn.execute(
                         "INSERT OR IGNORE INTO items (url, title, datetime) VALUES (?1, ?2, ?3)",
                         params![it.url, it.title, dt],
                     )?;
+
+                    if res >= 1 {
+                        new_items.push(it.clone());
+                    }
 
                     if seen.insert(it.url.clone()) {
                         all_items.push(it);
@@ -78,9 +83,9 @@ async fn main() -> Result<()> {
     }
 
     if args.compact {
-        println!("{}", serde_json::to_string(&all_items)?);
+        println!("{}", serde_json::to_string(&new_items)?);
     } else {
-        println!("{}", serde_json::to_string_pretty(&all_items)?);
+        println!("{}", serde_json::to_string_pretty(&new_items)?);
     }
 
     Ok(())
