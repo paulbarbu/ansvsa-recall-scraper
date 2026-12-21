@@ -16,20 +16,30 @@ if [ -f .env ]; then
 fi
 
 EXIT_CODE=0
+# The DB lives in ./data, whether we run the binary or the container
+mkdir -p data
 
-# Run the container if docker is available, otherwise run the local binary
-if command -v docker >/dev/null 2>&1; then
-  mkdir -p data
-  # DB lives in ./data on the host; ntfy settings come from the environment loaded above
+# Prefer a binary next to this script (e.g. one copied to a Raspberry Pi), then a local
+# cargo build, then the Docker image.
+BIN=""
+for candidate in ./recall-scraper ./target/release/recall-scraper; do
+  if [ -x "$candidate" ] && [ ! -d "$candidate" ]; then
+    BIN=$candidate
+    break
+  fi
+done
+
+if [ -n "$BIN" ]; then
+  RECALL_DB="${RECALL_DB:-$PWD/data/items.db}" "$BIN" || EXIT_CODE=$?
+elif command -v docker >/dev/null 2>&1; then
+  # ntfy settings come from the environment loaded above
   docker run --rm \
     --user "$(id -u):$(id -g)" \
     -v "$PWD/data:/data" \
     -e NTFY_TOPIC -e NTFY_URL -e NTFY_TOKEN \
     recall-scraper:latest || EXIT_CODE=$?
-elif [ -x ./target/release/recall-scraper ]; then
-  ./target/release/recall-scraper || EXIT_CODE=$?
 else
-  echo "No docker and no local binary found; build the project or install docker." >&2
+  echo "No recall-scraper binary and no docker found; build the project or install docker." >&2
   exit 2
 fi
 

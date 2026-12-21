@@ -29,3 +29,4 @@ items*.json
 data/
 *firebase-adminsdk*.json
 *:Zone.Identifier
+/recall-scraper
