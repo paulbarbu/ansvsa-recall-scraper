@@ -1,0 +1,1 @@
+0 * * * * /path-to/recall-scraper/run_recall.sh >> /var/log/recall-scraper.log 2>&1

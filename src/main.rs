@@ -7,6 +7,12 @@ use serde::Serialize;
 use std::collections::HashSet;
 use chrono::serde::ts_seconds_option;
 use rusqlite::{params, Connection};
+mod ntfy;
+
+/// Above this many new items, send one summary notification instead of one per item
+/// (keeps us well inside ntfy.sh rate limits).
+const MAX_INDIVIDUAL_NOTIFICATIONS: usize = 5;
+const RECALLS_PAGE: &str = "https://www.ansvsa.ro/informatii-pentru-public/produse-rechemateretrase/";
 
 #[derive(Parser)]
 struct Args {
@@ -17,6 +23,14 @@ struct Args {
     /// Output as compact JSON
     #[arg(long, default_value_t = false)]
     compact: bool,
+
+    /// Path to the SQLite database
+    #[arg(long, env = "RECALL_DB", default_value = "items.db")]
+    db: String,
+
+    /// Don't send notifications (still records new items in the DB)
+    #[arg(long, default_value_t = false)]
+    no_notify: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -26,13 +40,14 @@ struct Item {
     #[serde(with="ts_seconds_option")]
     datetime: Option<DateTime<Utc>>,
 }
-
 #[tokio::main]
 async fn main() -> Result<()> {
+    // Load a local `.env` if present (no-op when env vars come from the environment)
+    let _ = dotenvy::dotenv();
     let args = Args::parse();
 
     let urls = if args.url.is_empty() {
-        vec!["https://www.ansvsa.ro/informatii-pentru-public/produse-rechemateretrase/".to_string()]
+        vec![RECALLS_PAGE.to_string()]
     } else {
         args.url
     };
@@ -54,7 +69,8 @@ async fn main() -> Result<()> {
     let mut seen = HashSet::new();
 
     // Open (or create) the SQLite database and ensure schema
-    let conn = Connection::open("items.db")?;
+    let conn = Connection::open(&args.db)
+        .with_context(|| format!("opening database {}", args.db))?;
     conn.execute(
         r#"CREATE TABLE IF NOT EXISTS items (
             id INTEGER PRIMARY KEY,
@@ -65,6 +81,11 @@ async fn main() -> Result<()> {
         )"#,
         [],
     )?;
+
+    // On the very first run every item on the page is "new"; record them silently
+    // instead of sending hundreds of notifications.
+    let first_run: bool =
+        conn.query_row("SELECT COUNT(*) = 0 FROM items", [], |r| r.get(0))?;
 
     for u in urls {
         match process_url(&client, &u).await {
@@ -96,7 +117,66 @@ async fn main() -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&new_items)?);
     }
 
+    if new_items.is_empty() {
+        eprintln!("No new items");
+    } else if first_run {
+        eprintln!(
+            "Empty database: recorded {} existing items without notifying",
+            new_items.len()
+        );
+    } else if args.no_notify {
+        eprintln!("{} new items (notifications disabled)", new_items.len());
+    } else {
+        match ntfy::Ntfy::from_env() {
+            Some(ntfy) => notify(&client, &ntfy, &new_items).await,
+            None => eprintln!(
+                "{} new items, but NTFY_TOPIC is not set; not notifying",
+                new_items.len()
+            ),
+        }
+    }
+
     Ok(())
+}
+
+/// Best-effort: failures are logged, the items are already saved in the DB either way.
+async fn notify(client: &Client, ntfy: &ntfy::Ntfy, items: &[Item]) {
+    if items.len() <= MAX_INDIVIDUAL_NOTIFICATIONS {
+        for it in items {
+            let published = it
+                .datetime
+                .map(|d| format!("Published {}. ", d.format("%d.%m.%Y")))
+                .unwrap_or_default();
+            let message = format!("{}Tap to open the recall notice.", published);
+            let msg = ntfy::Message {
+                title: &it.title,
+                message: &message,
+                click: Some(&it.url),
+                tags: &["warning"],
+            };
+            match ntfy.send(client, &msg).await {
+                Ok(()) => eprintln!("Notified: {}", it.title),
+                Err(e) => eprintln!("Failed to notify about {}: {:#}", it.url, e),
+            }
+        }
+    } else {
+        let title = format!("{} new product recalls", items.len());
+        let message = items
+            .iter()
+            .map(|i| format!("• {}", i.title))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let msg = ntfy::Message {
+            title: &title,
+            message: &message,
+            click: Some(RECALLS_PAGE),
+            tags: &["warning"],
+        };
+        match ntfy.send(client, &msg).await {
+            Ok(()) => eprintln!("Notified: {}", title),
+            Err(e) => eprintln!("Failed to send summary notification: {:#}", e),
+        }
+    }
 }
 
 fn get_recalled_item(parent_el: scraper::ElementRef<'_>) -> Option<(String, String)> {
