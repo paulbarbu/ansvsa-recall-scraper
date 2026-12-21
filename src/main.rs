@@ -37,8 +37,16 @@ async fn main() -> Result<()> {
         args.url
     };
 
+    // ansvsa.ro serves an incomplete certificate chain (it omits the
+    // "Sectigo Public Server Authentication CA DV R36" intermediate). Browsers
+    // fetch it via AIA, but reqwest doesn't, so we bundle it ourselves.
+    let sectigo_dv_r36 = reqwest::Certificate::from_pem(include_bytes!(
+        "../certs/sectigo-public-server-authentication-ca-dv-r36.pem"
+    ))?;
+
     let client = Client::builder()
         .user_agent("recall-scraper/0.1 (+https://example.com)")
+        .add_root_certificate(sectigo_dv_r36)
         .build()?;
 
     let mut all_items: Vec<Item> = Vec::new();
